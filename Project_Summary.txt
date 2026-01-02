@@ -1,0 +1,419 @@
+================================================================================
+                    ESP32 Solar Cell Monitor Project
+                        2.8" TFT Display with Touch
+================================================================================
+
+PROJECT OVERVIEW
+================================================================================
+โปรเจคนี้เป็นระบบติดตามข้อมูล Solar Cell แบบ Real-time บนจอ TFT 2.8 นิ้ว
+โดยแสดงกราฟของกระแสไฟฟ้า (Current), แรงดันไฟฟ้า (Voltage) และกำลังไฟฟ้า (Power)
+พร้อมระบบ Touchscreen สำหรับเปลี่ยนหน้าจอ
+
+HARDWARE SPECIFICATIONS
+================================================================================
+Board: ESP32-2432S028R (Cheap Yellow Display - CYD)
+Display: ILI9341 2.8" TFT LCD 240x320 pixels
+Touch: XPT2046 Resistive Touchscreen
+Orientation: Landscape mode (320x240)
+
+PIN CONFIGURATION
+================================================================================
+
+TFT Display Pins:
+-----------------
+MISO  = GPIO 12
+MOSI  = GPIO 13
+SCLK  = GPIO 14
+CS    = GPIO 15
+DC    = GPIO 2
+RST   = -1 (not connected)
+BL    = GPIO 21 (Backlight)
+
+Touchscreen Pins:
+-----------------
+IRQ   = GPIO 36
+MOSI  = GPIO 32
+MISO  = GPIO 39
+CLK   = GPIO 25
+CS    = GPIO 33
+
+LIBRARY DEPENDENCIES
+================================================================================
+1. TFT_eSPI v2.5.43
+   - Library สำหรับควบคุมหน้าจอ TFT
+   - รองรับ ILI9341_2_DRIVER
+   - URL: https://github.com/Bodmer/TFT_eSPI
+
+2. XPT2046_Touchscreen v1.4.0
+   - Library สำหรับ Resistive Touchscreen
+   - URL: https://github.com/PaulStoffregen/XPT2046_Touchscreen
+
+3. SPI (Built-in)
+   - สำหรับการสื่อสารกับ Display และ Touch
+
+BUILD FLAGS
+================================================================================
+-DUSER_SETUP_LOADED=1
+-DILI9341_2_DRIVER=1          # Driver สำหรับ ILI9341 (รุ่น 2)
+-DTFT_WIDTH=240
+-DTFT_HEIGHT=320
+-DTFT_MISO=12
+-DTFT_MOSI=13
+-DTFT_SCLK=14
+-DTFT_CS=15
+-DTFT_DC=2
+-DTFT_RST=-1
+-DTFT_BL=21
+-DTFT_BACKLIGHT_ON=HIGH
+-DTOUCH_CS=33
+-DLOAD_GLCD=1
+-DLOAD_FONT2=1
+-DLOAD_FONT4=1
+-DLOAD_FONT6=1
+-DLOAD_FONT7=1
+-DLOAD_FONT8=1
+-DLOAD_GFXFF=1
+-DSMOOTH_FONT=1
+-DSPI_FREQUENCY=27000000      # 27 MHz
+-DSPI_READ_FREQUENCY=16000000 # 16 MHz
+
+KEY FEATURES
+================================================================================
+
+1. FLICKER-FREE DISPLAY (เทคนิคการแสดงผลแบบไม่กระพริบ)
+   --------------------------------------------------------
+   ใช้ TFT_eSprite (Sprite Buffer) สำหรับการวาดกราฟ
+
+   หลักการทำงาน:
+   - สร้าง off-screen buffer ขนาด 292x132 pixels
+   - วาดกราฟทั้งหมดใน buffer (ไม่แสดงบนจอจริง)
+   - ใช้ pushSprite() ส่งภาพทั้งหมดไปยังจอในครั้งเดียว
+   - ลดการกระพริบจาก fillRect() และ drawLine() ซ้ำๆ
+
+   ข้อดี:
+   ✓ ไม่มีการกระพริบเลย
+   ✓ การอัปเดตกราฟ smooth มาก
+   ✓ ประหยัดพลังงาน (วาดน้อยลง)
+
+2. SMART SCREEN UPDATES (การอัปเดตแบบ Partial)
+   --------------------------------------------------------
+   - Full Screen Clear: เฉพาะตอนเปลี่ยนหน้าเท่านั้น
+   - Partial Updates: อัปเดตเฉพาะพื้นที่ที่เปลี่ยนแปลง
+     * Time indicator: 60x10 pixels
+     * Legend values: 120x10 pixels
+     * Graph area: ใช้ sprite buffer
+
+   Update Timing:
+   - Sensor data: ทุก 500ms
+   - Screen redraw: ทุก 200ms (throttled)
+
+3. TOUCHSCREEN CALIBRATION (การปรับแต่ง Touch)
+   --------------------------------------------------------
+   Touch Mapping สำหรับ Landscape Mode:
+
+   Raw Touch Range:
+   - TS_MINX = 200
+   - TS_MAXX = 3700
+   - TS_MINY = 200
+   - TS_MAXY = 3700
+
+   Coordinate Mapping:
+   - X = map(p.y, TS_MINY, TS_MAXY, 0, SCREEN_WIDTH)
+   - Y = map(p.x, TS_MINX, TS_MAXX, SCREEN_HEIGHT, 0)
+   - (สลับ X/Y และกลับทิศทาง Y)
+
+   Button Detection:
+   - Expanded hit area: ±15 pixels
+   - Debounce time: 300ms
+   - Fallback: ครึ่งล่างซ้าย = BACK, ครึ่งล่างขวา = NEXT
+
+4. TWO-PAGE INTERFACE
+   --------------------------------------------------------
+   Page 0: Current & Voltage
+   - แกน Y: 0-8A (Current, สีแดง)
+   - แกน Y: 18-24V (Voltage, สีเขียว - normalized)
+
+   Page 1: Power Output
+   - แกน Y: 0-0.2kW (Power, สีน้ำเงิน)
+
+   Graph Settings:
+   - Data points: 60 points
+   - Update rate: 500ms/point
+   - Display time: ~30 seconds
+
+SYSTEM ARCHITECTURE
+================================================================================
+
+Data Flow:
+----------
+1. updateSensorData() - อ่านค่าเซ็นเซอร์ทุก 500ms
+   ├─ Simulate Current (0-8A)
+   ├─ Simulate Voltage (18-24V)
+   ├─ Calculate Power (I × V / 1000)
+   └─ Store in circular buffer
+
+2. checkButtonPress() - ตรวจสอบการสัมผัสหน้าจอ
+   ├─ Read raw touch coordinates
+   ├─ Map to screen coordinates
+   ├─ Check button areas
+   └─ Update page if pressed
+
+3. Display Update (ทุก 200ms ถ้ามี needsRedraw)
+   ├─ drawPage0() หรือ drawPage1()
+   │  ├─ Full redraw (ถ้า needsFullRedraw)
+   │  │  ├─ Clear screen
+   │  │  ├─ Draw title
+   │  │  └─ Draw buttons
+   │  ├─ Update time (partial)
+   │  ├─ drawGraph() (ใช้ sprite)
+   │  └─ Update legend (partial)
+   └─ Reset flags
+
+Memory Usage:
+-------------
+RAM:   23,748 bytes (7.2% of 327,680 bytes)
+Flash: 341,789 bytes (26.1% of 1,310,720 bytes)
+
+Sprite Buffer: 292 × 132 × 2 bytes = ~77 KB
+
+
+FLOWCHART - PROGRAM FLOW
+================================================================================
+
+┌─────────────────────────────────────────────────────────────┐
+│                         START                                │
+└────────────────────────┬────────────────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────────────────┐
+│                   setup() - Initialization                   │
+├─────────────────────────────────────────────────────────────┤
+│ 1. Serial.begin(115200)                                      │
+│ 2. Turn on TFT Backlight (GPIO 21)                          │
+│ 3. Initialize TFT Display                                    │
+│    ├─ tft.init()                                             │
+│    └─ tft.setRotation(1) // Landscape                       │
+│ 4. Initialize Touchscreen                                    │
+│    ├─ touchscreenSPI.begin()                                 │
+│    └─ touchscreen.setRotation(1)                            │
+│ 5. Initialize Data Arrays (60 points)                        │
+│ 6. Create Sprite Buffer (292×132)                           │
+│ 7. Draw Initial Screen                                       │
+└────────────────────────┬────────────────────────────────────┘
+                         │
+                         ▼
+┌─────────────────────────────────────────────────────────────┐
+│                        loop()                                │
+└────────────────────────┬────────────────────────────────────┘
+                         │
+                         ▼
+         ┌───────────────┴───────────────┐
+         │                               │
+         ▼                               ▼
+┌──────────────────┐            ┌──────────────────┐
+│ Every 500ms:     │            │ Continuous:      │
+│ Update Sensor    │            │ Check Touch      │
+│ Data             │            │ Input            │
+└────────┬─────────┘            └────────┬─────────┘
+         │                               │
+         ▼                               ▼
+┌──────────────────────────┐   ┌──────────────────────────┐
+│ updateSensorData()       │   │ checkButtonPress()       │
+├──────────────────────────┤   ├──────────────────────────┤
+│ 1. Calculate solar       │   │ 1. Check tirqTouched()   │
+│    intensity (sine)      │   │ 2. Read TS_Point         │
+│ 2. Simulate Current      │   │ 3. Map coordinates       │
+│ 3. Simulate Voltage      │   │ 4. Check debounce        │
+│ 4. Calculate Power       │   │ 5. Detect button area    │
+│ 5. Store in buffer       │   │    ├─ BACK button        │
+│ 6. Increment dataIndex   │   │    ├─ NEXT button        │
+│ 7. Set needsRedraw=true  │   │    └─ Fallback (halves)  │
+└────────┬─────────────────┘   │ 6. Switch page           │
+         │                     │ 7. Set needsFullRedraw   │
+         │                     └────────┬─────────────────┘
+         │                              │
+         └──────────────┬───────────────┘
+                        │
+                        ▼
+              ┌──────────────────┐
+              │ Every 200ms:     │
+              │ Redraw Screen    │
+              │ (if needsRedraw) │
+              └────────┬─────────┘
+                       │
+                       ▼
+              ┌─────────────────────┐
+              │  currentPage == 0?  │
+              └────┬───────────┬────┘
+                   │ Yes       │ No
+                   ▼           ▼
+         ┌──────────────┐  ┌──────────────┐
+         │ drawPage0()  │  │ drawPage1()  │
+         └──────┬───────┘  └──────┬───────┘
+                │                 │
+                └────────┬────────┘
+                         │
+                         ▼
+        ┌────────────────────────────────────┐
+        │       Display Update Logic         │
+        ├────────────────────────────────────┤
+        │ IF needsFullRedraw == true:        │
+        │   ├─ fillScreen(COLOR_BG)          │
+        │   ├─ Draw Title                    │
+        │   ├─ Draw Subtitle                 │
+        │   └─ drawButtons()                 │
+        │                                    │
+        │ Partial Updates:                   │
+        │   ├─ Update time (60×10 area)      │
+        │   ├─ drawGraph() using sprite      │
+        │   └─ Update legend values          │
+        │                                    │
+        │ Reset Flags:                       │
+        │   ├─ needsRedraw = false           │
+        │   └─ needsFullRedraw = false       │
+        └────────────────┬───────────────────┘
+                         │
+                         ▼
+              ┌──────────────────────┐
+              │    drawGraph()       │
+              ├──────────────────────┤
+              │ 1. Clear sprite      │
+              │    buffer            │
+              │ 2. Draw border       │
+              │ 3. Draw grid (4×5)   │
+              │ 4. Plot data lines   │
+              │    (60 points)       │
+              │ 5. pushSprite()      │
+              │    to screen         │
+              └──────────┬───────────┘
+                         │
+                         ▼
+                 ┌───────────────┐
+                 │ Loop Forever  │
+                 └───────────────┘
+
+
+TROUBLESHOOTING GUIDE
+================================================================================
+
+Display Issues:
+---------------
+Q: จอไม่แสดงผล/จอดำ
+A: 1. ตรวจสอบ backlight (GPIO 21)
+   2. เช็คว่าใช้ ILI9341_2_DRIVER
+   3. ตรวจสอบ SPI pins
+
+Q: จอแสดงผลผิดตำแหน่ง/กระพริบ
+A: 1. ใช้ sprite buffer (TFT_eSprite)
+   2. ตรวจสอบ rotation (ต้องเป็น 1)
+   3. ลด SPI_FREQUENCY ถ้ามีปัญหา
+
+Touch Issues:
+-------------
+Q: Touch ไม่ทำงาน
+A: 1. ตรวจสอบ XPT2046_IRQ (GPIO 36)
+   2. เช็ค touch CS pin (GPIO 33)
+   3. ตรวจสอบ VSPI pins
+
+Q: พิกัด Touch ไม่ตรง
+A: 1. Adjust TS_MINX, TS_MAXX, TS_MINY, TS_MAXY
+   2. เปลี่ยน rotation ของ touchscreen
+   3. ใช้ debug mode ดูค่า raw coordinates
+
+Performance Issues:
+-------------------
+Q: Display lag/slow
+A: 1. เพิ่ม update interval (200ms → 300ms)
+   2. ลดจำนวน data points (60 → 30)
+   3. ใช้ partial updates มากขึ้น
+
+
+CODE STRUCTURE
+================================================================================
+
+main.cpp Organization:
+----------------------
+Lines 1-78:   Includes, Defines, Global Variables
+Lines 79-122: setup() - Initialization
+Lines 124-144: loop() - Main Loop
+Lines 146-179: updateSensorData() - Sensor Simulation
+Lines 181-226: drawPage0() - Current & Voltage Page
+Lines 228-268: drawPage1() - Power Page
+Lines 270-324: drawGraph() - Sprite-based Graph Rendering
+Lines 326-350: drawButtons() - Button Drawing
+Lines 352-444: checkButtonPress() - Touch Input Handler
+
+Key Variables:
+--------------
+currentData[60]   - Current readings buffer
+voltageData[60]   - Voltage readings buffer
+powerData[60]     - Power readings buffer
+dataIndex         - Circular buffer index
+currentPage       - Active page (0 or 1)
+needsRedraw       - Trigger screen update
+needsFullRedraw   - Trigger full screen clear
+
+
+INSTALLATION INSTRUCTIONS
+================================================================================
+
+1. Install PlatformIO
+   - VS Code: Install PlatformIO IDE extension
+   - Or use PlatformIO CLI
+
+2. Clone/Download Project
+   git clone https://github.com/[your-username]/ESP_32_TFT28_BySorn.git
+
+3. Open Project in PlatformIO
+
+4. Build
+   platformio run
+
+5. Upload to ESP32
+   platformio run --target upload
+
+6. Open Serial Monitor (115200 baud)
+   platformio device monitor
+
+
+FUTURE ENHANCEMENTS
+================================================================================
+
+1. Real Sensor Integration
+   - Replace simulated data with actual sensors
+   - Add INA219/INA226 current sensor
+   - Add voltage divider circuit
+
+2. Data Logging
+   - Save data to SD card
+   - WiFi data transmission
+   - Real-time clock (RTC)
+
+3. UI Improvements
+   - Add more graph pages
+   - Configurable scales
+   - Theme customization
+
+4. Features
+   - Battery status indicator
+   - Alert/notification system
+   - Configuration menu
+
+
+PROJECT CREDITS
+================================================================================
+
+Hardware: ESP32-2432S028R (CYD)
+Developer: Sorn
+Date: January 2026
+Framework: Arduino + PlatformIO
+Libraries: TFT_eSPI, XPT2046_Touchscreen
+
+Special Thanks:
+- Bodmer for TFT_eSPI library
+- Paul Stoffregen for XPT2046_Touchscreen library
+- ESP32 Arduino Core Team
+
+================================================================================
+                           END OF DOCUMENT
+================================================================================
